@@ -39,7 +39,7 @@ def test_legal_routes():
         "/legal/privacy",
         "/legal/data-collection",
         "/legal/violations",
-        "/api/status",
+        "/healthz",
     ):
         resp = client.get(path)
         assert resp.status_code == 200, path
