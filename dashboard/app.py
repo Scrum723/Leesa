@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from flask import Flask, flash, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask import Flask, Response, flash, jsonify, redirect, render_template, request, send_from_directory, url_for
 
 from src import db
 from src.config import ROOT
@@ -18,6 +20,34 @@ if TYPE_CHECKING:
 log = logging.getLogger("liaison.dashboard")
 
 PLATFORMS = ["x", "instagram", "tiktok", "youtube"]
+
+# Paths that stay public without a login: health check, legal pages (linked from
+# app reviews), TikTok domain verification files and static assets.
+PUBLIC_PATHS = {
+    "/healthz",
+    "/legal",
+    "/terms",
+    "/privacy",
+    "/tiktokIcaeOgyGv3nJ5KFUdhGxO6SiUVLmaTy8-2.txt",
+    "/tiktokIcaeOgyGv3nJ5KFUdhGxO6SiUVLmaTy8.txt",
+    "/favicon.ico",
+}
+PUBLIC_PREFIXES = ("/legal/", "/static/")
+
+
+def _is_public_path(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def _basic_auth_ok(expected_user: str, expected_password: str) -> bool:
+    auth = request.authorization
+    if not auth or auth.type != "basic":
+        return False
+    user = (auth.username or "").encode("utf-8")
+    password = (auth.password or "").encode("utf-8")
+    user_ok = hmac.compare_digest(user, expected_user.encode("utf-8"))
+    password_ok = hmac.compare_digest(password, expected_password.encode("utf-8"))
+    return user_ok and password_ok
 
 
 def create_app(agent: SocialMediaLiaisonAgent | None = None) -> Flask:
@@ -31,6 +61,30 @@ def create_app(agent: SocialMediaLiaisonAgent | None = None) -> Flask:
         secret = agent.settings.dashboard_secret
     app.secret_key = secret
     app.config["AGENT"] = agent
+
+    # Login gate (HTTP basic auth). Every route except the public ones above
+    # needs DASHBOARD_USER (default "admin") + DASHBOARD_PASSWORD. If
+    # DASHBOARD_PASSWORD is not set the dashboard fails closed.
+    @app.before_request
+    def require_login():
+        if _is_public_path(request.path):
+            return None
+        expected_password = os.getenv("DASHBOARD_PASSWORD", "")
+        if not expected_password:
+            return Response("Dashboard locked: DASHBOARD_PASSWORD is not configured.\n", 503, mimetype="text/plain")
+        expected_user = os.getenv("DASHBOARD_USER", "admin")
+        if _basic_auth_ok(expected_user, expected_password):
+            return None
+        return Response(
+            "Login required.\n",
+            401,
+            {"WWW-Authenticate": 'Basic realm="Leesa dashboard", charset="UTF-8"'},
+            mimetype="text/plain",
+        )
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify({"ok": True})
 
     @app.context_processor
     def inject_globals() -> dict[str, Any]:
